@@ -1,0 +1,496 @@
+<title>m-table-checksum explained</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: technical explainer for DBAs
+   IDEA a metro line: the sync protocol is a route of stations every server travels
+   PICTURE swimlanes of source and two replicas across time, stopped window and snapshots at G
+   COLOUR white / near-black ink, blue = source, green = replicas, red = stop & drift, amber = domain 2
+   TYPE Figtree 800 + Figtree, JetBrains Mono for GTIDs and SQL
+   LAYOUT title and lead across the top, hero diagram full width; each section text beside or above its figure */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e1116);--ink:light-dark(#101318,#e9edf2);--mute:light-dark(#5a6472,#9ba5b1);--rule:light-dark(#dfe3e8,#2a3240);--panel:light-dark(#f3f5f8,#161c25);--red:light-dark(#d8201a,#ff5c55);--blue:light-dark(#0a5cff,#5b95ff);--green:light-dark(#008a4e,#33c985);--amber:light-dark(#c98f00,#ffc433)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;margin:0;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(32px,4.6vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 14px;max-width:18em}
+h2{font-weight:800;font-size:clamp(22px,2.6vw,30px);line-height:1.15;letter-spacing:-.015em;margin:0 0 10px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:clamp(17px,1.6vw,20px);color:var(--ink);max-width:60ch}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:12px 28px;margin:22px 0 6px;max-width:900px}
+.facts b{display:block;font-size:clamp(26px,3vw,34px);font-weight:800;letter-spacing:-.02em;line-height:1.1;white-space:nowrap}
+.facts span{color:var(--mute);font-size:14px}
+.sec{border-top:1px solid var(--rule)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr);gap:18px 40px}
+@media(min-width:980px){.cols{grid-template-columns:minmax(0,340px) minmax(0,1fr);align-items:start}}
+figure{margin:0}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+svg.dg{display:block;width:100%;height:auto;color:var(--ink);font-family:Figtree,system-ui,sans-serif}
+figcaption{color:var(--mute);font-size:14px;margin-top:8px;max-width:80ch}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.9em}
+pre{background:var(--panel);border-radius:8px;padding:14px 16px;overflow-x:auto;font-size:13.5px;line-height:1.5;margin:10px 0 0}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:13px}
+.ok{color:var(--green);font-weight:600}
+.bad{color:var(--red);font-weight:600}
+.small{font-size:14px;color:var(--mute)}
+/* svg paint classes */
+.t{fill:var(--ink);font-size:13px}
+.tm{fill:var(--mute);font-size:12px}
+.tb{font-weight:800}
+.tmono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;fill:var(--ink)}
+.halo{paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.c-red{fill:var(--red)}.c-blue{fill:var(--blue)}.c-green{fill:var(--green)}.c-amber{fill:var(--amber)}
+.s-ink{stroke:var(--ink)}.s-red{stroke:var(--red)}.s-blue{stroke:var(--blue)}.s-green{stroke:var(--green)}.s-amber{stroke:var(--amber)}.s-rule{stroke:var(--rule)}.s-mute{stroke:var(--mute)}
+.f-bg{fill:var(--bg)}.f-panel{fill:var(--panel)}.f-ink{fill:var(--ink)}
+.f-blue-s{fill:var(--blue);fill-opacity:.14}.f-green-s{fill:var(--green);fill-opacity:.15}.f-red-s{fill:var(--red);fill-opacity:.13}.f-amber-s{fill:var(--amber);fill-opacity:.2}.f-mute-s{fill:var(--mute);fill-opacity:.15}
+code.nw{white-space:nowrap}
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:22px 36px;margin-top:18px}
+.grid4 h3{font-size:18px;font-weight:800;margin:0 0 6px}
+.grid4 p{font-size:15px;margin:0 0 6px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute);font-size:12px;flex:none}}
+</style>
+
+<header class="band"><div class="wrap">
+<h1>Checksumming row-based replicas, step by step</h1>
+<p class="lead">Every server reads the table from an InnoDB snapshot taken at the <b>same GTID set G</b>. Their checksums are then comparable, while replication keeps running and nothing is written to the source.</p>
+<div class="facts">
+<div><b>0</b><span>writes on the source</span></div>
+<div><b>50–400 ms</b><span>a replica's applier is stopped per sync point (lab)</span></div>
+<div><b>98/98</b><span>regression checks on MySQL, Percona and MariaDB 11.8 and 13.0, under write load</span></div>
+</div>
+</div></header>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 1000 400" style="min-width:820px" role="img" aria-label="Sync protocol: replicas catch up, stop their appliers, the source opens a snapshot and reads G, replicas apply exactly up to G, open their snapshots and restart; checksums then run on the three snapshots.">
+<defs>
+<marker id="h-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" class="c-green"/></marker>
+<pattern id="h-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" class="f-red-s"/><line x1="0" y1="0" x2="0" y2="8" class="s-red" stroke-width="3"/></pattern>
+</defs>
+<line x1="130" y1="46" x2="900" y2="46" class="s-ink" stroke-width="8" stroke-linecap="round"/>
+<g class="t">
+<circle cx="160" cy="46" r="14" class="f-bg s-ink" stroke-width="5"/><text x="160" y="51" text-anchor="middle" class="t tb">0</text>
+<circle cx="330" cy="46" r="14" class="f-bg s-ink" stroke-width="5"/><text x="330" y="51" text-anchor="middle" class="t tb">1</text>
+<circle cx="500" cy="46" r="14" class="f-bg s-ink" stroke-width="5"/><text x="500" y="51" text-anchor="middle" class="t tb">2</text>
+<circle cx="670" cy="46" r="14" class="f-bg s-ink" stroke-width="5"/><text x="670" y="51" text-anchor="middle" class="t tb">3</text>
+<circle cx="860" cy="46" r="14" class="f-bg s-ink" stroke-width="5"/><text x="860" y="51" text-anchor="middle" class="t tb">4</text>
+</g>
+<g text-anchor="middle">
+<text x="160" y="88" class="t tb">Catch up</text><text x="160" y="105" class="tm">replication running</text>
+<text x="330" y="88" class="t tb">Stop appliers</text><text x="330" y="105" class="tm">replica set ⊆ source set</text>
+<text x="500" y="88" class="t tb">Snapshot source</text><text x="500" y="105" class="tm">read G</text>
+<text x="670" y="88" class="t tb">Replicas run to G</text><text x="670" y="105" class="tm">snapshot, restart</text>
+<text x="860" y="88" class="t tb">Checksum</text><text x="860" y="105" class="tm">on all snapshots</text>
+</g>
+<!-- lane labels -->
+<text x="20" y="175" class="t tb">source</text>
+<text x="20" y="255" class="t tb">replica r1</text><text x="20" y="272" class="tm">reads from source</text>
+<text x="20" y="325" class="t tb">replica r2</text><text x="20" y="342" class="tm">reads from r1</text>
+<!-- source lane -->
+<line x1="120" y1="170" x2="980" y2="170" class="s-blue" stroke-width="6"/>
+<text x="130" y="156" class="tm halo">commits never stop</text>
+<rect x="500" y="180" width="480" height="22" rx="4" class="f-blue-s"/>
+<text x="510" y="196" class="tm">read view at G</text>
+<path d="M500 158L512 170L500 182L488 170z" class="f-bg s-blue" stroke-width="3"/>
+<text x="500" y="150" text-anchor="middle" class="t tb c-blue halo">G</text>
+<!-- r1 lane -->
+<line x1="120" y1="250" x2="330" y2="250" class="s-green" stroke-width="6"/>
+<rect x="330" y="245" width="180" height="10" fill="url(#h-hatch)"/>
+<line x1="330" y1="238" x2="330" y2="262" class="s-red" stroke-width="5"/>
+<line x1="510" y1="250" x2="584" y2="250" class="s-green" stroke-width="4" stroke-dasharray="6 5" marker-end="url(#h-g)"/>
+<text x="547" y="238" text-anchor="middle" class="tm halo">UNTIL G</text>
+<path d="M592 238L604 250L592 262L580 250z" class="f-bg s-green" stroke-width="3"/>
+<rect x="600" y="260" width="380" height="22" rx="4" class="f-green-s"/>
+<text x="610" y="276" class="tm">read view at G</text>
+<line x1="612" y1="250" x2="980" y2="250" class="s-green" stroke-width="6"/>
+<text x="616" y="238" class="tm halo">restart</text>
+<!-- r2 lane -->
+<line x1="120" y1="320" x2="330" y2="320" class="s-green" stroke-width="6"/>
+<rect x="330" y="315" width="180" height="10" fill="url(#h-hatch)"/>
+<line x1="330" y1="308" x2="330" y2="332" class="s-red" stroke-width="5"/>
+<line x1="510" y1="320" x2="634" y2="320" class="s-green" stroke-width="4" stroke-dasharray="6 5" marker-end="url(#h-g)"/>
+<text x="572" y="308" text-anchor="middle" class="tm halo">UNTIL G</text>
+<path d="M642 308L654 320L642 332L630 320z" class="f-bg s-green" stroke-width="3"/>
+<rect x="650" y="330" width="330" height="22" rx="4" class="f-green-s"/>
+<text x="660" y="346" class="tm">read view at G</text>
+<line x1="662" y1="320" x2="980" y2="320" class="s-green" stroke-width="6"/>
+<text x="666" y="308" class="tm halo">restart</text>
+<!-- same G connector -->
+<path d="M500 182L592 238M592 262L642 308" class="s-mute" stroke-width="1.5" stroke-dasharray="3 4" fill="none"/>
+<text x="492" y="226" text-anchor="end" class="tm halo">same GTID set G on all three</text>
+<!-- chunk tiles -->
+<g class="f-ink" fill-opacity=".55">
+<rect x="870" y="185" width="18" height="12" rx="2"/><rect x="894" y="185" width="18" height="12" rx="2"/><rect x="918" y="185" width="18" height="12" rx="2"/><rect x="942" y="185" width="18" height="12" rx="2"/>
+<rect x="870" y="265" width="18" height="12" rx="2"/><rect x="894" y="265" width="18" height="12" rx="2"/><rect x="918" y="265" width="18" height="12" rx="2"/><rect x="942" y="265" width="18" height="12" rx="2"/>
+<rect x="870" y="335" width="18" height="12" rx="2"/><rect x="894" y="335" width="18" height="12" rx="2"/><rect x="918" y="335" width="18" height="12" rx="2"/><rect x="942" y="335" width="18" height="12" rx="2"/>
+</g>
+<!-- stall bracket -->
+<path d="M330 362V372H660V362" class="s-red" stroke-width="2" fill="none"/>
+<text x="495" y="392" text-anchor="middle" class="t c-red">applier stopped: 50–400 ms in the lab</text>
+</svg></div>
+<figcaption>One sync point. The source keeps committing throughout; only the replicas' appliers pause, between their red stop mark and their restart. r2 reaches G after r1 because it reads from r1. Once all three read views sit at G, the chunk checksums (grey squares) run in parallel on every server at leisure. The same sync point then serves the following tables too, until it is <code class="nw">--max-snapshot-age</code> old (30 s by default), so long snapshots don't hold back purge.</figcaption>
+</figure>
+</div></section>
+
+<section class="band sec"><div class="wrap cols">
+<div>
+<h2>Why pt-table-checksum goes blind with row-based replication</h2>
+<p>pt-table-checksum makes each replica <i>recompute</i> the checksum by replicating the checksum query as a statement. With RBR the replica receives the source's result row, so it stores the source's number and can never disagree.</p>
+<p>So the checksum has to be computed on every server directly. The hard part becomes reading every server at the same point in the replication stream.</p>
+</div>
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 960 210" style="min-width:760px" role="img" aria-label="With statement-based replication the replica re-runs the checksum on its own rows; with row-based replication it copies the source's result.">
+<defs><marker id="a-k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="20" y="24" class="t tb">Statement-based</text>
+<rect x="20" y="44" width="180" height="84" rx="8" class="f-panel s-ink" stroke-width="1.5"/>
+<text x="110" y="68" text-anchor="middle" class="t tb">source</text>
+<text x="110" y="90" text-anchor="middle" class="tm">runs SELECT CRC32(…)</text>
+<text x="110" y="108" text-anchor="middle" class="tm">on its rows → a1c3</text>
+<line x1="202" y1="86" x2="256" y2="86" class="s-ink" stroke-width="2" marker-end="url(#a-k)"/>
+<text x="229" y="76" text-anchor="middle" class="tm">statement</text>
+<rect x="260" y="44" width="180" height="84" rx="8" class="f-panel s-ink" stroke-width="1.5"/>
+<text x="350" y="68" text-anchor="middle" class="t tb">replica</text>
+<text x="350" y="90" text-anchor="middle" class="tm">re-runs the SELECT</text>
+<text x="350" y="108" text-anchor="middle" class="tm">on its rows → 9f04</text>
+<text x="230" y="166" text-anchor="middle" class="t tb c-green">a1c3 ≠ 9f04: drift found</text>
+<text x="500" y="24" class="t tb">Row-based</text>
+<rect x="500" y="44" width="180" height="84" rx="8" class="f-panel s-ink" stroke-width="1.5"/>
+<text x="590" y="68" text-anchor="middle" class="t tb">source</text>
+<text x="590" y="90" text-anchor="middle" class="tm">computes → a1c3</text>
+<text x="590" y="108" text-anchor="middle" class="tm">logs the result row</text>
+<line x1="682" y1="86" x2="736" y2="86" class="s-ink" stroke-width="2" marker-end="url(#a-k)"/>
+<text x="709" y="76" text-anchor="middle" class="tm">row a1c3</text>
+<rect x="740" y="44" width="180" height="84" rx="8" class="f-panel s-ink" stroke-width="1.5"/>
+<text x="830" y="68" text-anchor="middle" class="t tb">replica</text>
+<text x="830" y="90" text-anchor="middle" class="tm">applies the row as is</text>
+<text x="830" y="108" text-anchor="middle" class="tm">→ stores a1c3</text>
+<text x="710" y="166" text-anchor="middle" class="t tb c-red">a1c3 = a1c3: always equal</text>
+<line x1="470" y1="20" x2="470" y2="190" class="s-rule" stroke-width="1"/>
+</svg></div>
+<figcaption>Same data drift in both panels; only statement-based replication lets the replica see it. Intermediate replicas with <code>log_replica_updates</code> and ROW format turn the statement into a row too, which hides drift further down a chain.</figcaption>
+</figure>
+</div></section>
+
+<section class="band sec"><div class="wrap cols">
+<div>
+<h2>Stop the replicas first, then read G</h2>
+<p>A replica can only move forward. If G were read first, a fast replica could apply a few more transactions before being stopped and end up past G, with no way back.</p>
+<p>Stopping first guarantees the replica holds a subset of what the source has. <code>UNTIL</code> then brings it forward to G exactly. Step 0 (catching up while still running) keeps that last stretch to milliseconds.</p>
+</div>
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 960 210" style="min-width:760px" role="img" aria-label="Reading G before stopping lets the replica overtake G; stopping first leaves it behind G, and UNTIL G brings it exactly to G.">
+<defs><marker id="b-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="c-green"/></marker></defs>
+<text x="20" y="74" class="t tb c-red">Read G, then stop</text><text x="20" y="92" class="tm">replica overtakes G</text>
+<text x="20" y="164" class="t tb c-green">Stop, then read G</text><text x="20" y="182" class="tm">replica stays behind G</text>
+<g id="b-axis">
+<line x1="220" y1="70" x2="860" y2="70" class="s-rule" stroke-width="2"/>
+<g class="tm" text-anchor="middle"><text x="220" y="92">96</text><text x="300" y="92">97</text><text x="380" y="92">98</text><text x="460" y="92">99</text><text x="540" y="92">100</text><text x="620" y="92">101</text><text x="700" y="92">102</text><text x="780" y="92">103</text><text x="860" y="92">104</text></g>
+<g class="f-ink" fill-opacity=".45"><circle cx="220" cy="70" r="4"/><circle cx="300" cy="70" r="4"/><circle cx="380" cy="70" r="4"/><circle cx="460" cy="70" r="4"/><circle cx="540" cy="70" r="4"/><circle cx="620" cy="70" r="4"/><circle cx="700" cy="70" r="4"/><circle cx="780" cy="70" r="4"/><circle cx="860" cy="70" r="4"/></g>
+</g>
+<use href="#b-axis" y="90"/>
+<!-- row 1 -->
+<line x1="540" y1="48" x2="540" y2="78" class="s-blue" stroke-width="3"/><text x="540" y="42" text-anchor="middle" class="t tb c-blue">G</text>
+<rect x="540" y="64" width="160" height="12" class="f-red-s"/>
+<path d="M700 62l-8-14h16z" class="c-red"/>
+<text x="700" y="40" text-anchor="middle" class="t c-red">replica: already past G</text>
+<!-- row 2 -->
+<line x1="540" y1="138" x2="540" y2="168" class="s-blue" stroke-width="3"/><text x="540" y="132" text-anchor="middle" class="t tb c-blue">G</text>
+<path d="M380 152l-8-14h16z" class="c-green"/>
+<text x="380" y="130" text-anchor="middle" class="t c-green">replica stopped</text>
+<line x1="392" y1="158" x2="530" y2="158" class="s-green" stroke-width="3" marker-end="url(#b-g)"/>
+<text x="462" y="130" text-anchor="start" class="tm" dx="12">UNTIL G</text>
+</svg></div>
+<figcaption>Transactions are numbered along the line. Top: transactions 101–102 are already applied and can't be undone. Bottom: the replica stopped at 98, then <code>START REPLICA UNTIL SQL_AFTER_GTIDS = G</code> (MariaDB: <code>UNTIL master_gtid_pos</code>) applies 99–100 and stops.</figcaption>
+</figure>
+</div></section>
+
+<section class="band sec"><div class="wrap cols">
+<div>
+<h2>MariaDB gives an exact G without a lock; MySQL doesn't</h2>
+<p><b>MySQL</b> makes a commit group visible in InnoDB first and adds its GTIDs to <code>gtid_executed</code> afterwards (<code>process_commit_stage_queue</code>, <code>sql/binlog.cc</code>). A snapshot taken in between sees a transaction that G doesn't list. The tool opens the snapshot and reads G in one round trip, then <a href="#confirm">confirms</a> any mismatch. <code class="nw">--source-lock</code> is exact but can stall writers.</p>
+<p><b>MariaDB</b> advances the binlog position and makes the group visible under one mutex, <code>LOCK_commit_ordered</code>, and opening a consistent snapshot takes the same mutex. The snapshot and its binlog position are atomic. Percona Server exposes the same via <code>Binlog_snapshot_gtid_executed</code>.</p>
+</div>
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 960 270" style="min-width:780px" role="img" aria-label="In MySQL a snapshot can fall between engine commit and the GTID update; in MariaDB both happen under LOCK_commit_ordered, which the snapshot also takes.">
+<defs>
+<marker id="c-k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="c-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="c-red"/></marker>
+</defs>
+<text x="20" y="92" class="t tb">MySQL</text>
+<rect x="120" y="62" width="200" height="54" rx="8" class="f-panel s-ink" stroke-width="1.5"/>
+<text x="220" y="85" text-anchor="middle" class="t tb">write binlog</text><text x="220" y="104" text-anchor="middle" class="tm">GTID assigned</text>
+<line x1="322" y1="89" x2="356" y2="89" class="s-ink" stroke-width="2" marker-end="url(#c-k)"/>
+<rect x="360" y="62" width="200" height="54" rx="8" class="f-panel s-green" stroke-width="2"/>
+<text x="460" y="85" text-anchor="middle" class="t tb">engine commit</text><text x="460" y="104" text-anchor="middle" class="tm">rows visible</text>
+<rect x="562" y="60" width="116" height="58" class="f-red-s s-red" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="620" y="85" text-anchor="middle" class="t c-red">visible,</text><text x="620" y="102" text-anchor="middle" class="t c-red">not in G</text>
+<rect x="680" y="62" width="240" height="54" rx="8" class="f-panel s-ink" stroke-width="1.5"/>
+<text x="800" y="85" text-anchor="middle" class="t tb">add to gtid_executed</text><text x="800" y="104" text-anchor="middle" class="tm">binlog.cc:7227</text>
+<line x1="620" y1="22" x2="620" y2="56" class="s-red" stroke-width="2" marker-end="url(#c-r)"/>
+<text x="632" y="30" class="t c-red">snapshot + read G lands here</text>
+<text x="20" y="206" class="t tb">MariaDB</text>
+<rect x="120" y="160" width="524" height="88" rx="10" fill="none" class="s-ink" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="134" y="179" class="tm tb">LOCK_commit_ordered</text>
+<rect x="136" y="190" width="230" height="46" rx="8" class="f-panel s-ink" stroke-width="1.5"/>
+<text x="251" y="218" text-anchor="middle" class="t tb">advance binlog position</text>
+<line x1="368" y1="213" x2="390" y2="213" class="s-ink" stroke-width="2" marker-end="url(#c-k)"/>
+<rect x="394" y="190" width="234" height="46" rx="8" class="f-panel s-green" stroke-width="2"/>
+<text x="511" y="218" text-anchor="middle" class="t tb">commit_ordered(): visible</text>
+<rect x="700" y="168" width="220" height="72" rx="8" class="f-panel s-blue" stroke-width="2"/>
+<text x="810" y="192" text-anchor="middle" class="t tb">START TRANSACTION WITH</text>
+<text x="810" y="210" text-anchor="middle" class="t tb">CONSISTENT SNAPSHOT</text>
+<text x="810" y="229" text-anchor="middle" class="tm">takes the same lock</text>
+<line x1="698" y1="204" x2="650" y2="204" class="s-blue" stroke-width="2" marker-end="url(#c-k)"/>
+</svg></div>
+<figcaption>One commit group, left to right. In MySQL the red window is where an in-flight transaction ends up on one side only. In MariaDB there is no window: the snapshot waits for the lock, so it sees whole commit groups and records exactly where they end in the binlog.</figcaption>
+</figure>
+</div></section>
+
+<section class="band sec"><div class="wrap cols">
+<div>
+<h2>Binlog stored in InnoDB: G from the first GTID after the snapshot</h2>
+<p>With <code>binlog_storage_engine=innodb</code> (MariaDB 12.3+), <code>BINLOG_GTID_POS()</code> is refused, but the snapshot position is still exact. <code>SHOW BINLOG EVENTS FROM</code> that position lists exactly what the snapshot doesn't see.</p>
+<p>For each domain, the first GTID listed is <code>d-s-n</code> and the target is <code>d-s-(n-1)</code>. The source stops a replica after that GTID, or just before <code>d-s-n</code> when it doesn't exist.</p>
+</div>
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 1000 270" style="min-width:820px" role="img" aria-label="The binlog after the snapshot position gives the first unseen GTID per domain; each target is that GTID minus one.">
+<defs><marker id="d-k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g class="tm"><rect x="40" y="16" width="14" height="14" rx="3" class="f-blue-s s-blue"/><text x="60" y="27">domain 0</text>
+<rect x="140" y="16" width="14" height="14" rx="3" class="f-green-s s-green"/><text x="160" y="27">domain 1</text>
+<rect x="240" y="16" width="14" height="14" rx="3" class="f-amber-s s-amber"/><text x="260" y="27">domain 2</text></g>
+<text x="18" y="118" class="t tb">…</text>
+<g class="tmono" text-anchor="middle">
+<rect x="40" y="94" width="104" height="44" rx="6" class="f-blue-s s-blue" stroke-width="1.5"/><text x="92" y="120">0-1-41</text>
+<rect x="156" y="94" width="104" height="44" rx="6" class="f-amber-s s-amber" stroke-width="1.5"/><text x="208" y="120">2-1-1005</text>
+<rect x="272" y="94" width="104" height="44" rx="6" class="f-green-s s-green" stroke-width="1.5"/><text x="324" y="120">1-1-17</text>
+<rect x="412" y="94" width="104" height="44" rx="6" class="f-green-s s-green" stroke-width="3"/><text x="464" y="120">1-1-18</text>
+<rect x="528" y="94" width="104" height="44" rx="6" class="f-blue-s s-blue" stroke-width="3"/><text x="580" y="120">0-1-42</text>
+<rect x="644" y="94" width="104" height="44" rx="6" class="f-amber-s s-amber" stroke-width="3"/><text x="696" y="120">2-1-2006</text>
+<rect x="760" y="94" width="104" height="44" rx="6" class="f-green-s s-green" stroke-width="1.5"/><text x="812" y="120">1-1-19</text>
+<rect x="876" y="94" width="104" height="44" rx="6" class="f-blue-s s-blue" stroke-width="1.5"/><text x="928" y="120">0-1-43</text>
+</g>
+<g class="tm" text-anchor="middle"><text x="464" y="86">first after</text><text x="580" y="86">first after</text><text x="696" y="86">first after</text></g>
+<line x1="394" y1="56" x2="394" y2="150" class="s-red" stroke-width="3"/>
+<text x="394" y="50" text-anchor="middle" class="t tb c-red halo">snapshot position</text>
+<text x="386" y="166" text-anchor="end" class="tm">in the snapshot</text>
+<text x="402" y="166" class="tm">not in the snapshot</text>
+<g class="s-ink" stroke-width="1.5" fill="none">
+<path d="M464 140V196" marker-end="url(#d-k)"/><path d="M580 140V196" marker-end="url(#d-k)"/><path d="M696 140V196" marker-end="url(#d-k)"/>
+</g>
+<g class="tmono" text-anchor="middle">
+<rect x="404" y="200" width="120" height="32" rx="6" class="f-panel s-green" stroke-width="1.5"/><text x="464" y="221">→ 1-1-17</text>
+<rect x="520" y="200" width="120" height="32" rx="6" class="f-panel s-blue" stroke-width="1.5"/><text x="580" y="221">→ 0-1-41</text>
+<rect x="636" y="200" width="120" height="32" rx="6" class="f-panel s-red" stroke-width="1.5" stroke-dasharray="4 3"/><text x="696" y="221">→ 2-1-2005</text>
+</g>
+<text x="766" y="214" class="t c-red">doesn't exist (gap):</text>
+<text x="766" y="232" class="t c-red">replica stops before 2-1-2006</text>
+</svg></div>
+<figcaption>Binlog events in commit order; the thick-bordered cells are each domain's first transaction the snapshot doesn't contain. Domain 2 jumped from 1005 to 2006, so its target <code>2-1-2005</code> doesn't exist and the replica stops at 1005, which is still exactly right. The tool can't prove that from seq_nos alone, so it flags the sync point non-exact and confirms any mismatch.</figcaption>
+<div class="scroll" style="margin-top:12px"><table class="stack">
+<thead><tr><th>domain</th><th>first GTID after snapshot</th><th>G entry</th><th>where the replica stops</th></tr></thead>
+<tbody>
+<tr><td data-l="domain">0</td><td data-l="first after" class="mono">0-1-42</td><td data-l="G" class="mono">0-1-41</td><td data-l="stops">after 0-1-41</td></tr>
+<tr><td data-l="domain">1</td><td data-l="first after" class="mono">1-1-18</td><td data-l="G" class="mono">1-1-17</td><td data-l="stops">after 1-1-17</td></tr>
+<tr><td data-l="domain">2</td><td data-l="first after" class="mono">2-1-2006</td><td data-l="G" class="mono">2-1-2005</td><td data-l="stops">before 2-1-2006 (at 1005)</td></tr>
+<tr><td data-l="domain">3, idle</td><td data-l="first after">none</td><td data-l="G" class="mono">3-1-9</td><td data-l="stops">from <code>Gtid_Binlog_Pos</code></td></tr>
+</tbody></table></div>
+</figure>
+</div></section>
+
+<section class="band sec"><div class="wrap cols">
+<div>
+<h2>Chunks first, rows only where a chunk disagrees</h2>
+<p>The source snapshot splits the key into ranges. The same query then runs on every server: the row count plus an XOR of 64-bit row hashes. Matching chunks cost one round trip each.</p>
+<p>A mismatching chunk is compared row by row <i>inside the same snapshots</i>, so the answer doesn't change between reads.</p>
+<pre>SELECT COUNT(*),
+  BIT_XOR(CAST(CONV(SUBSTRING(MD5(
+    CONCAT(COALESCE(CONCAT(LENGTH(c1),':',c1),'N'), …)
+  ),1,16),16,10) AS UNSIGNED))
+FROM t FORCE INDEX(PRIMARY)
+WHERE id > ? AND id &lt;= ?</pre>
+<p class="small" style="margin-top:8px">Each column is length-prefixed, and NULL becomes <code>N</code>, so <code>('ab','c')</code> ≠ <code>('a','bc')</code> and NULL ≠ <code>''</code>.</p>
+</div>
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 1000 370" style="min-width:820px" role="img" aria-label="Six key-range chunks checksummed on source, r1 and r2; mismatching chunks are drilled down to the differing row.">
+<defs><marker id="e-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="c-red"/></marker></defs>
+<text x="150" y="26" class="tm">key order: PRIMARY KEY (id) →</text>
+<line x1="150" y1="72" x2="990" y2="72" class="s-ink" stroke-width="4"/>
+<g class="s-ink" stroke-width="2"><line x1="290" y1="64" x2="290" y2="80"/><line x1="430" y1="64" x2="430" y2="80"/><line x1="570" y1="64" x2="570" y2="80"/><line x1="710" y1="64" x2="710" y2="80"/><line x1="850" y1="64" x2="850" y2="80"/></g>
+<g class="tm" text-anchor="middle"><text x="220" y="56">≤ 2000</text><text x="360" y="56">2000–4000</text><text x="500" y="56">4000–6000</text><text x="640" y="56">6000–8000</text><text x="780" y="56">8000–10000</text><text x="920" y="56">&gt; 10000</text></g>
+<text x="20" y="117" class="t tb">source</text><text x="20" y="161" class="t tb">r1</text><text x="20" y="205" class="t tb">r2</text>
+<g id="e-row">
+<rect x="158" y="96" width="124" height="32" rx="6" class="f-panel"/><rect x="298" y="96" width="124" height="32" rx="6" class="f-panel"/><rect x="438" y="96" width="124" height="32" rx="6" class="f-panel"/><rect x="578" y="96" width="124" height="32" rx="6" class="f-panel"/><rect x="718" y="96" width="124" height="32" rx="6" class="f-panel"/><rect x="858" y="96" width="124" height="32" rx="6" class="f-panel"/>
+</g>
+<use href="#e-row" y="44"/><use href="#e-row" y="88"/>
+<g class="tmono" text-anchor="middle">
+<text x="220" y="117">2000 · 3f9a</text><text x="360" y="117">2000 · 81c2</text><text x="500" y="117">2000 · 5d07</text><text x="640" y="117">2000 · e3b1</text><text x="780" y="117">2000 · 0a6f</text><text x="920" y="117">311 · 7c44</text>
+<text x="360" y="161">2000 · 81c2</text><text x="500" y="161">2000 · 5d07</text><text x="640" y="161">2000 · e3b1</text><text x="780" y="161">2000 · 0a6f</text><text x="920" y="161">311 · 7c44</text>
+<text x="360" y="205">2000 · 81c2</text><text x="640" y="205">2000 · e3b1</text><text x="780" y="205">2000 · 0a6f</text><text x="920" y="205">311 · 7c44</text>
+</g>
+<rect x="158" y="140" width="124" height="32" rx="6" class="f-red-s s-red" stroke-width="2"/><text x="220" y="161" text-anchor="middle" class="tmono c-red">2000 · d41e</text>
+<rect x="158" y="184" width="124" height="32" rx="6" class="f-red-s s-red" stroke-width="2"/><text x="220" y="205" text-anchor="middle" class="tmono c-red">2000 · 9b20</text>
+<rect x="438" y="184" width="124" height="32" rx="6" class="f-red-s s-red" stroke-width="2"/><text x="500" y="205" text-anchor="middle" class="tmono c-red">2000 · f2a8</text>
+<line x1="500" y1="218" x2="500" y2="252" class="s-red" stroke-width="2" marker-end="url(#e-r)"/>
+<text x="512" y="242" class="tm">drill down, same snapshots</text>
+<rect x="300" y="256" width="460" height="104" rx="8" class="f-panel"/>
+<g class="tm"><text x="320" y="279">id</text><text x="420" y="279">source row MD5</text><text x="600" y="279">r2 row MD5</text></g>
+<g class="tmono"><text x="320" y="304">4241</text><text x="420" y="304">6c0d…</text><text x="600" y="304">6c0d…</text>
+<text x="320" y="326" class="c-red">4242</text><text x="420" y="326">b17e…</text><text x="600" y="326" class="c-red">06d3…  different</text>
+<text x="320" y="348">4243</text><text x="420" y="348">e95a…</text><text x="600" y="348">e95a…</text></g>
+</svg></div>
+<figcaption>Tiles show row count and hash prefix per chunk; numbers are illustrative, the outcome is the lab's. r1 differs in chunk 1 (id 1234, <code>''</code> instead of NULL). r2 differs in chunks 1 and 3 (ids 999 and 4242). Row-level output names each row <code>missing</code>, <code>extra</code> or <code>different</code>, with its key.</figcaption>
+</figure>
+</div></section>
+
+<section class="band sec" id="confirm"><div class="wrap cols">
+<div>
+<h2>When G isn't exact, a mismatch must happen every time</h2>
+<p>On MySQL without a lock, or when a MariaDB replica doesn't stop exactly at G, a mismatch is only a suspect. It's checked again at <code class="nw">--confirm</code> new sync points (2 by default). Only rows that differ at every one are reported.</p>
+<p>Real drift is still there next time. A transaction caught in flight is gone.</p>
+</div>
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 820 200" style="min-width:680px" role="img" aria-label="Real drift mismatches at all three sync points and is reported; an in-flight transaction mismatches once and is cleared.">
+<text x="540" y="24" text-anchor="middle" class="tm">sync point</text>
+<g class="t tb" text-anchor="middle"><text x="430" y="52">1st</text><text x="540" y="52">2nd</text><text x="650" y="52">3rd</text><text x="760" y="52">result</text></g>
+<line x1="20" y1="66" x2="800" y2="66" class="s-rule"/>
+<text x="20" y="100" class="t tb">t1 chunk 1, id 999</text><text x="20" y="118" class="tm">real drift on r2</text>
+<circle cx="430" cy="104" r="11" class="c-red"/><circle cx="540" cy="104" r="11" class="c-red"/><circle cx="650" cy="104" r="11" class="c-red"/>
+<text x="760" y="109" text-anchor="middle" class="t tb c-red">reported</text>
+<line x1="20" y1="134" x2="800" y2="134" class="s-rule"/>
+<text x="20" y="164" class="t tb">t1 chunk 51, table tail</text><text x="20" y="182" class="tm">insert in flight at sync point 1</text>
+<circle cx="430" cy="168" r="11" class="c-red"/><circle cx="540" cy="168" r="10" class="f-bg s-green" stroke-width="3"/>
+<line x1="642" y1="168" x2="658" y2="168" class="s-mute" stroke-width="2"/>
+<text x="760" y="173" text-anchor="middle" class="t tb c-green">cleared</text>
+</svg></div>
+<figcaption>Red dot: mismatch; hollow green: match. Both cases happened in the MySQL lab under thousands of inserts per second: the hot tail of a table mismatched once and was cleared, while the six injected rows were confirmed at three sync points.</figcaption>
+</figure>
+</div></section>
+
+<section class="band sec" id="reuse"><div class="wrap">
+<div class="cols">
+<div>
+<h2>One sync point for many tables, several at once</h2>
+<p>An InnoDB snapshot covers the whole instance. So a sync point taken for one table serves the next ones too, until it is <code class="nw">--max-snapshot-age</code> old. Each sync point stops the replicas' appliers, and on MariaDB makes them reconnect, so fewer sync points mean less disturbance.</p>
+<p><code>--parallel N</code> runs N slots, each with its own sync point. Once no table is left to start, idle slots join a big table still in progress. They only join if the rest of it would take at least 10 s alone.</p>
+</div>
+<div>
+<div class="scroll"><table class="stack">
+<thead><tr><th>200+ small tables, lab, under load</th><th>Sync point per table</th><th>Reused</th></tr></thead>
+<tbody>
+<tr><td data-l="Lab">MySQL 8.4, 204 tables</td><td data-l="Per table">89.4 s, 216 sync points</td><td data-l="Reused"><span><span class="ok">13.8 s</span>, 13 sync points (12 for confirmation)</span></td></tr>
+<tr><td data-l="Lab">MariaDB 11.8, 3 domains, 206 tables</td><td data-l="Per table">158.1 s, 206 sync points</td><td data-l="Reused"><span><span class="ok">1.3 s</span>, 1 sync point</span></td></tr>
+</tbody></table></div>
+<p class="small" style="margin-top:10px">With one sync point per table, a MariaDB replica fell 49 s behind under load: each restart with both threads stopped makes it fetch its relay logs again. With reuse it kept up.</p>
+</div>
+</div>
+<figure style="margin-top:22px">
+<div class="scroll"><svg class="dg" viewBox="0 0 1000 232" style="min-width:820px" role="img" aria-label="Three timelines. With one sync point per table, the replicas stop before every table. With reuse, one sync point serves tables t1 to t6, and the next comes after --max-snapshot-age. With --parallel 3, three slots each keep their own sync point; once no table is left to start, two idle slots join the big table t1.">
+<g transform="scale(.6)">
+<g class="t" style="font-size:23px;font-weight:600"><text x="0" y="52">per table</text><text x="0" y="142">reused</text><text x="0" y="232">--parallel 3</text></g>
+<g class="c-red"><path d="M314 26L332 44L314 62L296 44z"/><path d="M528 26L546 44L528 62L510 44z"/><path d="M742 26L760 44L742 62L724 44z"/><path d="M956 26L974 44L956 62L938 44z"/><path d="M1170 26L1188 44L1170 62L1152 44z"/><path d="M1384 26L1402 44L1384 62L1366 44z"/><path d="M314 116L332 134L314 152L296 134z"/><path d="M1418 116L1436 134L1418 152L1400 134z"/><path d="M314 206L332 224L314 242L296 224z"/><path d="M314 254L332 272L314 290L296 272z"/><path d="M314 302L332 320L314 338L296 320z"/><path d="M1062 254L1080 272L1062 290L1044 272z"/><path d="M1062 302L1080 320L1062 338L1044 320z"/></g>
+<g class="f-panel s-rule" stroke-width="2"><rect x="336" y="26" width="170" height="36" rx="6"/><rect x="550" y="26" width="170" height="36" rx="6"/><rect x="764" y="26" width="170" height="36" rx="6"/><rect x="978" y="26" width="170" height="36" rx="6"/><rect x="1192" y="26" width="170" height="36" rx="6"/><rect x="1406" y="26" width="170" height="36" rx="6"/><rect x="336" y="116" width="170" height="36" rx="6"/><rect x="514" y="116" width="170" height="36" rx="6"/><rect x="692" y="116" width="170" height="36" rx="6"/><rect x="870" y="116" width="170" height="36" rx="6"/><rect x="1048" y="116" width="170" height="36" rx="6"/><rect x="1226" y="116" width="170" height="36" rx="6"/><rect x="1440" y="116" width="170" height="36" rx="6"/><rect x="336" y="254" width="170" height="36" rx="6"/><rect x="514" y="254" width="170" height="36" rx="6"/><rect x="692" y="254" width="170" height="36" rx="6"/><rect x="870" y="254" width="170" height="36" rx="6"/><rect x="336" y="302" width="170" height="36" rx="6"/><rect x="514" y="302" width="170" height="36" rx="6"/><rect x="692" y="302" width="170" height="36" rx="6"/><rect x="870" y="302" width="170" height="36" rx="6"/></g>
+<g class="f-blue-s s-blue" stroke-width="2"><rect x="336" y="206" width="904" height="36" rx="6"/><rect x="1084" y="254" width="156" height="36" rx="6"/><rect x="1084" y="302" width="156" height="36" rx="6"/></g>
+<g class="tmono" style="font-size:21px" text-anchor="middle"><text x="421" y="52">t1</text><text x="635" y="52">t2</text><text x="849" y="52">t3</text><text x="1063" y="52">t4</text><text x="1277" y="52">t5</text><text x="1491" y="52">t6</text><text x="421" y="142">t1</text><text x="599" y="142">t2</text><text x="777" y="142">t3</text><text x="955" y="142">t4</text><text x="1133" y="142">t5</text><text x="1311" y="142">t6</text><text x="1525" y="142">t7</text><text x="421" y="280">t2</text><text x="599" y="280">t4</text><text x="777" y="280">t6</text><text x="955" y="280">t8</text><text x="421" y="328">t3</text><text x="599" y="328">t5</text><text x="777" y="328">t7</text><text x="955" y="328">t9</text><text x="788" y="232">t1, a big table</text><text x="1162" y="280">t1</text><text x="1162" y="328">t1</text></g>
+<g class="tm" style="font-size:22px"><text x="1418" y="184" text-anchor="middle">after --max-snapshot-age</text><text x="1258" y="280">idle slots</text><text x="1258" y="328">join t1</text></g>
+<g class="c-red" style="font-size:22px"><path d="M314 348L332 366L314 384L296 366z"/><text x="346" y="374">sync point: the replicas' appliers stop briefly (MariaDB: replicas reconnect)</text></g>
+</g></svg></div>
+<figcaption>Red diamonds are sync points. Reused, one sync point covers t1 to t6; the next one comes when it reaches <code class="nw">--max-snapshot-age</code>. With <code>--parallel 3</code>, once t9 has started, the two idle slots take their own sync points and check chunks of t1, the big table still running.</figcaption>
+</figure>
+<p style="margin-top:18px"><b>The trade-off is metadata locks.</b> A snapshot transaction holds a shared metadata lock on every table it has read. A DDL on one of them, such as an <code>ALTER</code> or an online schema change's cut-over <code>RENAME</code>, waits until the sync point is released, at most <code class="nw">--max-snapshot-age</code>. The tool itself never waits for DDL: its sessions use a 2 s <code>lock_wait_timeout</code>, and a table that hits it, or error 1412 (table rebuilt since the snapshot), is checked again on a fresh sync point. In the lab, the first version deadlocked behind an <code>ALTER</code>; this is the fix. <code class="nw">--reuse-sync-points=false</code> goes back to one per table.</p>
+</div></section>
+
+<section class="band sec" id="fix"><div class="wrap cols">
+<div>
+<h2>Fix SQL: a guarded file per replica</h2>
+<p><code>--fix-dir DIR</code> writes one file per replica with the statements that turn its differing rows into the source's rows. The tool never runs them.</p>
+<p><b>Why per replica, outside the binlog:</b> pt-table-sync fixes through the source, so the fix replicates. Under RBR, rewriting a row with the values the source already has logs no row event. Each file starts with <code>SET SESSION sql_log_bin = 0</code>; in a chain, every replica gets its own file.</p>
+<p><b>Guarded:</b> values come from the source snapshot at G, and a statement only changes a row still in the state seen at G. 0 rows affected means the row changed since: check again. Running a file twice is harmless.</p>
+<p class="small">Deletes first, then updates, then inserts: an extra row can hold a unique value a missing row needs. Literals are rendered by the server and byte-exact: <code>_charset X'…'</code>, binary as <code>X'…'</code>, JSON, spatial. Lab: 152 and 603 statements applied under load; the re-check left only the keyless table.</p>
+</div>
+<div>
+<pre>-- /tmp/fix/127.0.0.1_13307.sql (abbreviated)
+SET SESSION sql_log_bin = 0;
+SET SESSION time_zone = '+00:00';
+SET NAMES utf8mb4;
+
+-- test.t2 chunk 1 ∞..(999,b-9): 151 row(s),
+--   values at sync point GTID e50c7dbe-…:1-1326
+DELETE FROM `test`.`t2`
+ WHERE `a` = 0 AND `b` = _utf8mb4 X'65787472612D30'
+   AND MD5(CONCAT(…)) = 'a289ee04dcfd2db541cd495a6ff580c5';
+
+-- test.t1 chunk 1 ∞..(10000): 1 row(s)
+UPDATE `test`.`t1`
+   SET `c` = _utf8mb4 X'726F772D…', `b` = NULL,
+       `j` = CAST(_utf8mb4 X'7B2261…' AS JSON), …
+ WHERE `id` = 1234
+   AND MD5(CONCAT(…)) = 'c1d8e131ca749815e70c53aa030183ae';
+
+INSERT INTO `test`.`t2` (`a`, `b`, `v`)
+SELECT 7, _utf8mb4 X'…', …
+ WHERE NOT EXISTS (SELECT 1 FROM `test`.`t2`
+                    WHERE `a` = 7 AND `b` = _utf8mb4 X'…');</pre>
+<p class="small" style="margin-top:8px">The <code>MD5(CONCAT(…))</code> is the row hash of the drill-down, so the guard compares exactly what the check compared.</p>
+</div>
+</div></section>
+
+<section class="band sec" id="unattended"><div class="wrap">
+<h2>Running it unattended</h2>
+<p>A check of a large server takes hours and runs while production does. These four keep it out of the way, and safe to interrupt.</p>
+<div class="grid4">
+<div><h3>Load protection</h3><p>Pauses while a replica lags more than <code class="nw">--max-lag</code> (1 s), while any node is above <code class="nw">--max-load</code> (<code>Threads_running=25</code>), or while a <code class="nw">--pause-file</code> exists. <code class="nw">--critical-load</code> aborts.</p><p class="small">Lag is read between sync points, so the tool's own stops don't count. A paused worker releases its sync point: no metadata locks, no old snapshot.</p></div>
+<div><h3>Resume</h3><p><code>--resume FILE</code> checkpoints after every batch of chunks. Finished tables are appended, synced, to <code>FILE.done</code>, and replayed by the next run instead of checked again.</p><p class="small">The final output, exit code and fix files still cover the whole run. Lab: a SIGKILL mid-table resumed with identical results.</p></div>
+<div><h3>One run per source, crash recovery</h3><p>A lock per source refuses a second run, which would stop the same replicas. Before each sync point a marker names the replicas about to stop.</p><p class="small">If the tool dies before restarting them (SIGKILL, crash), the next run finds the marker, restarts them and waits until they replicate.</p></div>
+<div><h3>Adaptive chunk size</h3><p>Chunks are sized so one takes about <code class="nw">--chunk-time</code> (0.5 s) on the slowest node, from a decaying average of the measured rate.</p><p class="small">At most ×2 per batch upward, immediately downward. Lab: 10k → 160k rows in four batches, 51 chunks instead of 129.</p></div>
+</div>
+<p class="small" style="margin-top:18px">Connections: credentials from the command line, then <code>~/.my.cnf</code> or <code class="nw">--defaults-file</code>, then <code>$MYSQL_PWD</code>; TLS with the mysql client's <code class="nw">--ssl-mode</code> values; unix sockets. <code>--output json</code> writes JSON Lines for scripts.</p>
+</div></section>
+
+<section class="band sec"><div class="wrap cols">
+<div>
+<h2>MariaDB needs gtid_strict_mode=ON</h2>
+<p>MariaDB evaluates <code>UNTIL master_gtid_pos</code> in the <i>source's</i> dump thread, so every sync point reconnects the replicas. If a domain's seq_no ever goes backwards, a replica's position no longer marks one place in the stream. A reconnect can then resume too early.</p>
+<p>In the lab this broke replication with a duplicate key, also with plain <code>STOP SLAVE; START SLAVE</code> and no tool. The tool refuses to run unless strict mode is on everywhere, or you pass <code class="nw">--allow-non-strict-gtid</code>.</p>
+</div>
+<figure>
+<div class="scroll"><svg class="dg" viewBox="0 0 960 230" style="min-width:760px" role="img" aria-label="A backward seq_no in domain 2 makes the replica's position ambiguous; on reconnect already-applied transactions were sent again.">
+<defs><marker id="g-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="c-red"/></marker></defs>
+<text x="40" y="28" class="tm">domain 2, binlog order →</text>
+<g class="tmono" text-anchor="middle">
+<rect x="40" y="70" width="140" height="44" rx="6" class="f-amber-s s-amber" stroke-width="1.5"/><text x="110" y="97">2-1-1777204</text>
+<rect x="190" y="70" width="140" height="44" rx="6" class="f-amber-s s-amber" stroke-width="1.5"/><text x="260" y="97">2-1-1777205</text>
+<rect x="340" y="70" width="140" height="44" rx="6" class="f-amber-s s-red" stroke-width="3"/><text x="410" y="97">2-1-1776605</text>
+<rect x="500" y="70" width="140" height="44" rx="6" class="f-amber-s s-amber" stroke-width="1.5"/><text x="570" y="97">2-1-1777206</text>
+<rect x="650" y="70" width="140" height="44" rx="6" class="f-amber-s s-amber" stroke-width="1.5"/><text x="720" y="97">2-1-1777207</text>
+</g>
+<text x="410" y="62" text-anchor="middle" class="t c-red">seq_no goes backwards</text>
+<line x1="490" y1="44" x2="490" y2="124" class="s-ink" stroke-width="3"/>
+<text x="498" y="40" class="t tb">replica position: 2-1-1776605</text>
+<path d="M486 128C486 196 110 196 110 120" fill="none" class="s-red" stroke-width="2" marker-end="url(#g-r)"/>
+<text x="298" y="218" text-anchor="middle" class="t c-red">after reconnect: applied transactions sent again → duplicate key</text>
+</svg></div>
+<figcaption>Our reading of the failure, from the GTIDs logged in the lab: same server, lower seq_no, filling a gap left by a seq_no jump. Reconnecting from the backward GTID resumed the stream before transactions the replica already had. Strict mode makes the server refuse such GTIDs.</figcaption>
+</figure>
+</div></section>
+
+<section class="band sec"><div class="wrap">
+<h2>What the lab has shown so far</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Scenario</th><th>Write load</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td data-l="Scenario">Regression suite: MySQL 8.4, Percona Server 8.4, MariaDB 11.8, MariaDB 13.0</td><td data-l="Load">3 writers</td><td data-l="Result"><span><span class="ok">98/98 checks</span>, race-detector build</span></td></tr>
+<tr><td data-l="Scenario">MySQL 8.4, lock-free sync</td><td data-l="Load">1.5–8.5k trx/s</td><td data-l="Result"><span><span class="ok">6/6 found</span>, in-flight artifacts cleared by confirmation</span></td></tr>
+<tr><td data-l="Scenario">MariaDB 11.8, one domain</td><td data-l="Load">~13k trx/s</td><td data-l="Result"><span><span class="ok">6/6 found</span>, every sync point exact</span></td></tr>
+<tr><td data-l="Scenario">MariaDB 11.8, three domains, strict, seq_no gaps</td><td data-l="Load">~4.8k trx/s</td><td data-l="Result"><span><span class="ok">8/8 found</span>, 81 of 81 sync points exact</span></td></tr>
+<tr><td data-l="Scenario">MariaDB 11.8, strict off, another server_id going backwards</td><td data-l="Load">~5k trx/s</td><td data-l="Result"><span><span class="ok">8/8 found</span>, handled exactly</span></td></tr>
+<tr><td data-l="Scenario">MariaDB 11.8, strict off, same server going backwards</td><td data-l="Load">~5k trx/s</td><td data-l="Result"><span><span class="bad">replication broke</span> on reconnect, with or without the tool</span></td></tr>
+<tr><td data-l="Scenario">MariaDB 13.0, binlog in InnoDB, three domains, gaps</td><td data-l="Load">~5k trx/s</td><td data-l="Result"><span><span class="ok">8/8 found</span>; 1,152-sync stress run, the 13 gap cases flagged non-exact, no false positives</span></td></tr>
+</tbody></table></div>
+<p class="small" style="margin-top:14px">Lab: source → r1 → r2 chain in containers, row-based replication with GTIDs, drift injected on the replicas with <code>sql_log_bin=0</code>. Out of scope: Galera, multi-source replication, and mixing MySQL and MariaDB.</p>
+<p style="margin-top:14px"><code>lab/regress.sh</code> rebuilds that chain for each flavor, injects known drift under write load, and checks that every scenario reports exactly the injected rows: the default run, <code>--parallel 4</code>, one sync point per table, <code class="nw">--source-lock</code>, a pause file, a SIGKILL then resume, an <code>ALTER</code> during a check, <code class="nw">--max-lag</code>, the TLS modes and a wrong CA, option files, a second concurrent run, crash recovery, and the fix files applied. Replication must still run at the end.</p>
+</div></section>
