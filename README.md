@@ -224,6 +224,20 @@ every new writer to that table queues behind it*, for up to
   (MySQL 8.4 under load, 1.28M rows) the size went 10k → 160k in four batches:
   51 chunks in 4.3s instead of 129 in 5.4s.
 
+## Installation
+
+Download a binary for Linux, macOS or Windows from the
+[releases](https://github.com/lefred/m-table-checksum/releases) page
+(checksums in `SHA256SUMS`), or build it with Go 1.24 or newer:
+
+```
+go build -o m-table-checksum ./cmd/m-table-checksum
+```
+
+`m-table-checksum --version` prints the version. A release is made by
+pushing a tag: `git tag v0.1.0 && git push origin v0.1.0`
+(`.github/workflows/release.yml`).
+
 ## Usage
 
 ```

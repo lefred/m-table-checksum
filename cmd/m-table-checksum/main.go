@@ -93,6 +93,9 @@ type config struct {
 	recover        bool
 }
 
+// version is set at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
 func main() { os.Exit(run()) }
 
 // connOptions completes the connection settings: command line first, then
@@ -190,7 +193,12 @@ func run() int {
 	flag.IntVar(&c.parallel, "parallel", 1, "workers per table, each with its own sync point (more applier stops, see README)")
 	flag.StringVar(&c.resume, "resume", "", "save progress to this file and, if it holds an unfinished run with the same settings, continue it")
 	flag.StringVar(&c.fixDir, "fix-dir", "", "write one SQL file per replica into this directory, turning its differing rows into the source's (see README)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("m-table-checksum", version)
+		return 0
+	}
 	c.filter = checksum.Filter{Databases: dbs.set(), IgnoreDatabases: idbs.set(), Tables: tbls.set(), IgnoreTables: itbls.set()}
 	if err := c.connOptions(); err != nil {
 		fmt.Fprintln(os.Stderr, "ERROR:", err)
